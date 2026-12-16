@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vicogames — compteur de points</title>
+<style>
+  :root { --bg:#14161c; --card:#1f232c; --line:#323846; --txt:#eceef2; --dim:#9aa1ae; --acc:#f5b83d; --ok:#4cc38a; --bad:#e5534b; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--txt); }
+  main { max-width:900px; margin:auto; padding:16px; }
+  h1 { font-size:1.6rem; margin:.2em 0 .6em; } h1 span { color:var(--acc); }
+  h2 { font-size:1.15rem; margin:1.2em 0 .5em; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:14px; }
+  button, input { font:inherit; color:inherit; }
+  button { background:#2b3140; border:1px solid var(--line); border-radius:8px; padding:8px 12px; cursor:pointer; }
+  button:hover { border-color:var(--acc); }
+  button.main { background:var(--acc); color:#111; border:0; font-weight:600; }
+  button.on { background:var(--acc); color:#111; border-color:var(--acc); }
+  button.danger { color:var(--bad); }
+  input { background:#12141a; border:1px solid var(--line); border-radius:8px; padding:8px; width:100%; }
+  input[type=number] { text-align:center; min-width:56px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .games { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; }
+  .games button { padding:22px; font-size:1.2rem; font-weight:600; }
+  .chip { display:inline-flex; gap:6px; align-items:center; background:#2b3140; border-radius:20px; padding:4px 6px 4px 12px; }
+  .chip button { padding:0 8px; border:0; background:none; }
+  .scroll { overflow-x:auto; }
+  table { border-collapse:collapse; width:100%; }
+  th, td { border-bottom:1px solid var(--line); padding:6px; text-align:center; }
+  th:first-child, td:first-child { text-align:left; white-space:nowrap; color:var(--dim); }
+  tfoot td { font-weight:700; font-size:1.15rem; color:var(--txt); border:0; }
+  .lead { color:var(--acc); }
+  .cards { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+  .cards button { min-width:44px; padding:8px 0; }
+  .player { border-top:1px solid var(--line); padding-top:10px; margin-top:10px; }
+  .player:first-child { border:0; margin:0; padding:0; }
+  .score { font-size:1.3rem; font-weight:700; color:var(--acc); }
+  .dim { color:var(--dim); font-size:.9rem; }
+  .banner { background:var(--ok); color:#111; padding:10px 14px; border-radius:10px; font-weight:600; margin-bottom:14px; }
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+// ---------- scoring rules ----------
+// Flip 7: number cards summed (x2 doubles them only), + modifiers, +15 if 7 distinct numbers, bust = 0.
+function flip7Score({ nums = [], x2 = false, mods = [], bust = false }) {
+  if (bust) return 0;
+  const sum = nums.reduce((a, b) => a + b, 0) * (x2 ? 2 : 1);
+  return sum + mods.reduce((a, b) => a + b, 0) + (nums.length === 7 ? 15 : 0);
+}
+// 7 Wonders science: squares of each symbol + 7 per complete set.
+// shortcut: no wild symbols (Scientists guild, Babylon); add them yourself to the best symbol.
+const science = (t, c, g) => t * t + c * c + g * g + 7 * Math.min(t, c, g);
+
+console.assert(flip7Score({ nums: [1, 2, 3, 4, 5, 6, 7], x2: true, mods: [4] }) === 75, 'flip7');
+console.assert(flip7Score({ nums: [12], bust: true }) === 0, 'bust');
+console.assert(science(3, 2, 1) === 21 && science(0, 0, 4) === 16, 'science');
+
+// ---------- state (saved in localStorage so a refresh never loses a game) ----------
+const KEY = 'vicogames';
+let S = JSON.parse(localStorage.getItem(KEY) || 'null') || { players: [], game: null, flip7: [], wonders: {} };
+let draft = null; // Flip 7 round being entered
+const save = () => localStorage.setItem(KEY, JSON.stringify(S));
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const app = document.getElementById('app');
+
+function render() {
+  save();
+  app.innerHTML = '<h1>Vico<span>games</span></h1>' +
+    (S.game === 'flip7' ? flip7View() : S.game === 'wonders' ? wondersView() : homeView());
+  if (S.game === 'wonders') refreshTotals();
+}
+
+// ---------- home ----------
+function homeView() {
+  return `
+  <section>
+    <h2>Joueurs</h2>
+    <form class="row" onsubmit="addPlayer(event)">
+      <input id="name" placeholder="Nom du joueur" autocomplete="off" style="flex:1" aria-label="Nom du joueur">
+      <button class="main">Ajouter</button>
+    </form>
+    <div class="row" style="margin-top:10px">
+      ${S.players.map((p, i) => `<span class="chip">${esc(p)}<button aria-label="Retirer ${esc(p)}" onclick="delPlayer(${i})">✕</button></span>`).join('') || '<span class="dim">Ajoute au moins 2 joueurs.</span>'}
+    </div>
+  </section>
+  <section>
+    <h2>Choisir un jeu</h2>
+    <div class="games">
+      <button onclick="start('flip7')" ${S.players.length < 2 ? 'disabled' : ''}>Flip 7</button>
+      <button onclick="start('wonders')" ${S.players.length < 2 ? 'disabled' : ''}>7 Wonders</button>
+    </div>
+  </section>`;
+}
+function addPlayer(e) {
+  e.preventDefault();
+  const n = document.getElementById('name').value.trim();
+  if (n && !S.players.includes(n)) S.players.push(n);
+  render();
+  document.getElementById('name').focus();
+}
+function delPlayer(i) { S.players.splice(i, 1); render(); }
+function start(g) {
+  S.game = g;
+  if (g === 'flip7') S.flip7 = [];
+  if (g === 'wonders') S.wonders = {};
+  draft = null;
+  render();
+}
+function home() {
+  if (confirm('Quitter la partie ? Les scores seront effacés.')) { S.game = null; draft = null; render(); }
+}
+const topBar = title => `<div class="row" style="justify-content:space-between"><h2>${title}</h2><button onclick="home()">← Changer de jeu</button></div>`;
+
+// ---------- Flip 7 ----------
+function flip7View() {
+  const P = S.players;
+  const totals = P.map((_, i) => S.flip7.reduce((a, r) => a + r[i], 0));
+  const best = Math.max(...totals);
+  const over = best >= 200 && !draft;
+  return topBar('Flip 7 <span class="dim">— premier à 200</span>') +
+    (over ? `<div class="banner">🏆 ${P.filter((_, i) => totals[i] === best).map(esc).join(' & ')} gagne avec ${best} points !</div>` : '') +
+    `<section class="scroll"><table>
+      <thead><tr><th>Manche</th>${P.map(p => `<th>${esc(p)}</th>`).join('')}</tr></thead>
+      <tbody>${S.flip7.map((r, k) => `<tr><td>${k + 1}</td>${r.map(v => `<td>${v}</td>`).join('')}</tr>`).join('')}</tbody>
+      <tfoot><tr><td>Total</td>${totals.map(t => `<td class="${t === best && t > 0 ? 'lead' : ''}">${t}</td>`).join('')}</tr></tfoot>
+    </table></section>` +
+    (draft ? flip7Draft() : `<div class="row">
+      <button class="main" onclick="newRound()">+ Nouvelle manche</button>
+      ${S.flip7.length ? '<button class="danger" onclick="S.flip7.pop();render()">Annuler la dernière manche</button>' : ''}
+      ${over ? '<button onclick="start(\'flip7\')">Rejouer</button>' : ''}
+    </div>`);
+}
+function newRound() { draft = S.players.map(() => ({ nums: [], x2: false, mods: [], bust: false })); render(); }
+function flip7Draft() {
+  const btn = (i, kind, v, label, on) => `<button class="${on ? 'on' : ''}" aria-pressed="${on}" onclick="tog(${i},'${kind}',${v})">${label}</button>`;
+  return `<section><h2>Manche ${S.flip7.length + 1}</h2>` + draft.map((d, i) => `
+    <div class="player">
+      <div class="row" style="justify-content:space-between"><strong>${esc(S.players[i])}</strong><span class="score">${flip7Score(d)}</span></div>
+      <div class="cards">${[...Array(13).keys()].map(n => btn(i, 'nums', n, n, d.nums.includes(n))).join('')}</div>
+      <div class="cards">${[2, 4, 6, 8, 10].map(m => btn(i, 'mods', m, '+' + m, d.mods.includes(m))).join('')}
+        ${btn(i, 'x2', 0, '×2', d.x2)} ${btn(i, 'bust', 0, '💥 Éliminé', d.bust)}</div>
+      ${d.nums.length === 7 ? '<div class="dim">Flip 7 ! +15</div>' : ''}
+    </div>`).join('') +
+    `<div class="row" style="margin-top:14px"><button class="main" onclick="saveRound()">Valider la manche</button><button onclick="draft=null;render()">Annuler</button></div></section>`;
+}
+function tog(i, kind, v) {
+  const d = draft[i];
+  if (kind === 'x2' || kind === 'bust') d[kind] = !d[kind];
+  else d[kind] = d[kind].includes(v) ? d[kind].filter(x => x !== v) : [...d[kind], v];
+  render();
+}
+function saveRound() { S.flip7.push(draft.map(flip7Score)); draft = null; render(); }
+
+// ---------- 7 Wonders ----------
+const ROWS = [
+  ['military', '⚔️ Militaire'], ['coins', '💰 Pièces (÷3)'], ['wonder', '🏛️ Merveille'],
+  ['civil', '🟦 Civil'], ['sci', '🟩 Science'], ['commerce', '🟨 Commerce'], ['guild', '🟪 Guildes'],
+];
+const SCI = [['t', 'Tablette'], ['c', 'Compas'], ['g', 'Engrenage']];
+const w = (i, k) => +(S.wonders[i + k] || 0);
+const rowPts = (i, k) => k === 'coins' ? Math.floor(w(i, k) / 3) : k === 'sci' ? science(w(i, 't'), w(i, 'c'), w(i, 'g')) : w(i, k);
+const wTotal = i => ROWS.reduce((a, [k]) => a + rowPts(i, k), 0);
+
+function wondersView() {
+  const P = S.players;
+  const inp = (i, k, label) => `<input type="number" inputmode="numeric" aria-label="${label} ${esc(P[i])}" value="${S.wonders[i + k] ?? ''}" oninput="setW('${i + k}',this.value)">`;
+  const body = ROWS.map(([k, label]) => k === 'sci'
+    ? SCI.map(([s, sl]) => `<tr><td>🟩 ${sl}</td>${P.map((_, i) => `<td>${inp(i, s, sl)}</td>`).join('')}</tr>`).join('') +
+      `<tr><td>🟩 Science (pts)</td>${P.map((_, i) => `<td id="sci${i}">${rowPts(i, 'sci')}</td>`).join('')}</tr>`
+    : `<tr><td>${label}</td>${P.map((_, i) => `<td>${inp(i, k, label)}</td>`).join('')}</tr>`).join('');
+  return topBar('7 Wonders') + `<section class="scroll"><table>
+    <thead><tr><th></th>${P.map(p => `<th>${esc(p)}</th>`).join('')}</tr></thead>
+    <tbody>${body}</tbody>
+    <tfoot><tr><td>Total</td>${P.map((_, i) => `<td id="tot${i}"></td>`).join('')}</tr></tfoot>
+  </table></section>
+  <p class="dim">Pièces : entre ton nombre de pièces, il est divisé par 3 automatiquement. Militaire : peut être négatif.</p>
+  <button onclick="start('wonders')">Nouvelle partie</button>`;
+}
+// Update totals in place so the focused input keeps focus while typing.
+function setW(key, v) { S.wonders[key] = v; save(); refreshTotals(); }
+function refreshTotals() {
+  const t = S.players.map((_, i) => wTotal(i)), best = Math.max(...t);
+  t.forEach((v, i) => {
+    const el = document.getElementById('tot' + i);
+    el.textContent = v; el.className = v === best && v > 0 ? 'lead' : '';
+    document.getElementById('sci' + i).textContent = rowPts(i, 'sci');
+  });
+}
+
+render();
+</script>
+</body>
+</html>
